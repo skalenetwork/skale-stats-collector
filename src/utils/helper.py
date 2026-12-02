@@ -19,6 +19,7 @@
 
 import json
 import logging
+import os
 import requests
 from web3 import Web3
 from functools import wraps
@@ -33,8 +34,13 @@ def read_json(path, mode='r'):
 
 
 def write_json(path, content):
-    with open(path, 'w') as outfile:
+    # Write next to the target and rename: a kill mid-write cannot leave a truncated file
+    tmp_path = f'{path}.tmp'
+    with open(tmp_path, 'w') as outfile:
         json.dump(content, outfile, indent=4)
+        outfile.flush()
+        os.fsync(outfile.fileno())
+    os.replace(tmp_path, path)
 
 
 def update_dict(target_dict, chain_dict):
