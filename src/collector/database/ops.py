@@ -18,15 +18,17 @@
 #   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import logging
-import shutil
+import os
+import sqlite3
+import time
 from datetime import datetime, timedelta
 
 from peewee import fn, IntegrityError
 
-from src import DB_FILE_PATH, DB_DUMP_PATH, META_DATA_PATH, META_DUMP_PATH
+from src import DB_DUMP_PATH, META_DATA_PATH, META_DUMP_PATH
 from src.collector.database.models import (DailyStatsRecord, UserStats,
                                            DailyPrices, LastPulledData, db)
-from src.utils.helper import to_gwei, to_eth
+from src.utils.helper import to_gwei, to_eth, read_json, write_json
 
 logger = logging.getLogger(__name__)
 MAX_ROWS_TO_INSERT = 1000
@@ -152,15 +154,51 @@ def run_stats_query(schain_name, model, stats_fields, days_before=None,
 
 
 def create_db_snapshot():
+    """Copy the live DB into DB_DUMP_PATH through SQLite's backup API.
+
+    The copy is read through the writer's own connection, so it includes the pages still in the
+    WAL. It is written to a fresh temp file and moved into place, so an interrupted snapshot
+    leaves the previous one intact.
+    """
     logger.info('Creating snapshot')
-    shutil.copy(DB_FILE_PATH, DB_DUMP_PATH)
-    shutil.copy(META_DATA_PATH, META_DUMP_PATH)
+    started = time.monotonic()
+    tmp_path = f'{DB_DUMP_PATH}.tmp'
+    if os.path.exists(tmp_path):
+        os.remove(tmp_path)
+    target = sqlite3.connect(tmp_path)
+    try:
+        db.connection().backup(target)
+    finally:
+        target.close()
+    os.replace(tmp_path, DB_DUMP_PATH)
+    write_json(META_DUMP_PATH, read_json(META_DATA_PATH))
+    logger.info(f'Snapshot created in {time.monotonic() - started:.0f} s')
 
 
 def reload_db_from_snapshot():
+    """Restore the live DB from DB_DUMP_PATH through SQLite's backup API.
+
+    The pages are written through the live connection, so its WAL stays consistent. The whole DB
+    passes through the WAL: checkpoint_wal() afterwards truncates it.
+    """
     logger.info('Reloading base from snapshot')
-    shutil.copy(DB_DUMP_PATH, DB_FILE_PATH)
-    shutil.copy(META_DUMP_PATH, META_DATA_PATH)
+    started = time.monotonic()
+    # mode=ro: a missing snapshot is an error, not a new empty DB copied over the live one
+    source = sqlite3.connect(f'file:{DB_DUMP_PATH}?mode=ro', uri=True)
+    try:
+        source.backup(db.connection())
+    finally:
+        source.close()
+    write_json(META_DATA_PATH, read_json(META_DUMP_PATH))
+    logger.info(f'Base reloaded from snapshot in {time.monotonic() - started:.0f} s')
+
+
+def checkpoint_wal():
+    busy, wal_frames, checkpointed = db.execute_sql('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+    if busy:
+        logger.warning(f'WAL checkpoint blocked: {checkpointed} of {wal_frames} frames copied')
+    else:
+        logger.info('WAL checkpointed and truncated')
 
 
 def create_tables():

@@ -19,12 +19,13 @@
 
 import logging
 from peewee import (Model, SqliteDatabase, PrimaryKeyField, IntegerField, FloatField,
-                    DateField, CharField)
+                    DateField, CharField, SQL)
 from src import DB_FILE_PATH
 
 logger = logging.getLogger(__name__)
 
-db = SqliteDatabase(DB_FILE_PATH)
+# journal_size_limit is per connection: without it a WAL keeps its high-water size forever
+db = SqliteDatabase(DB_FILE_PATH, pragmas={'journal_size_limit': 64 * 1024 * 1024})
 
 
 class BaseModel(Model):
@@ -49,9 +50,9 @@ class UserStats(BaseModel):
     schain_name = CharField()
 
     class Meta:
-        indexes = (
-            (('schain_name', 'date', 'address'), True),
-        )
+        # A table constraint, as migration 001 creates it: a separate unique index on the same
+        # columns would duplicate it (dropped by migration 002)
+        constraints = [SQL('UNIQUE (schain_name, date, address)')]
 
 
 class DailyStatsRecord(BaseModel):

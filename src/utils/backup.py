@@ -21,44 +21,59 @@ import boto3
 import logging
 import os
 import requests
-import tarfile
+import time
+import zstandard
 
+from boto3.s3.transfer import TransferConfig
 from datetime import datetime
 from src import (
-    AWS_S3_BUCKET_NAME, AWS_REGION, AWS_ACCESS_KEY, AWS_SECRET_KEY, DATA_DIR, UPTIME_KUMA_URL,
-    RETRY_DELAY, RETRY_ATTEMPTS_COUNT
+    AWS_S3_BUCKET_NAME, AWS_REGION, AWS_ACCESS_KEY, AWS_SECRET_KEY, DB_DUMP_PATH, META_DUMP_PATH,
+    NETWORK_STATS_FILE_PATH, UPTIME_KUMA_URL, RETRY_DELAY, RETRY_ATTEMPTS_COUNT
 )
 from src.utils.meta import get_last_backup_date, update_last_backup_date
-from tenacity import retry, stop_after_attempt, wait_fixed
+from tenacity import RetryError, retry, stop_after_attempt, wait_fixed
 
 logger = logging.getLogger(__name__)
 
-TAR_FILENAME = 'stats_backup.tar'
-TAR_FILEPATH = os.path.join(DATA_DIR, TAR_FILENAME)
-FILES = ['stats-dump.db', 'meta-dump.json', 'network-stats.json']
+MiB = 1024 * 1024
+GiB = 1024 * MiB
+BACKUP_PREFIX = 'daily'
+ZSTD_LEVEL = 3
+# S3 allows 10 000 parts, so 64 MiB parts cap the compressed dump at 625 GiB.
+# s3transfer holds up to 10 parts of a stream in memory.
+TRANSFER_CONFIG = TransferConfig(multipart_chunksize=64 * MiB, max_concurrency=4)
+JSON_FILES = [META_DUMP_PATH, NETWORK_STATS_FILE_PATH]
 
 
-def archive_files(backup_dir=DATA_DIR):
-    backup_file = tarfile.open(TAR_FILEPATH, 'w')
-    logger.info(f'Files to archive: {FILES}')
-    for f in FILES:
-        file_path = os.path.join(backup_dir, f)
-        logger.info(f'Adding {file_path}')
-        backup_file.add(file_path)
-    backup_file.close()
-    logger.info('Archiving completed')
-
-
-def send_to_s3(tar_file=TAR_FILEPATH):
-    s3_client = boto3.client(
+def get_s3_client():
+    return boto3.client(
         service_name='s3',
         region_name=AWS_REGION,
         aws_access_key_id=AWS_ACCESS_KEY,
         aws_secret_access_key=AWS_SECRET_KEY
     )
 
-    s3_client.upload_file(tar_file, AWS_S3_BUCKET_NAME, TAR_FILENAME)
-    logger.info(f'Uploading of {tar_file} to S3 bucket completed')
+
+def upload_db_dump(s3_client, key):
+    """Stream the DB dump through zstd into a multipart upload, with no archive on disk."""
+    started = time.monotonic()
+    size = os.path.getsize(DB_DUMP_PATH)
+    compressor = zstandard.ZstdCompressor(level=ZSTD_LEVEL, write_checksum=True)
+    with open(DB_DUMP_PATH, 'rb') as dump, compressor.stream_reader(dump, size=size) as stream:
+        s3_client.upload_fileobj(stream, AWS_S3_BUCKET_NAME, key, Config=TRANSFER_CONFIG)
+        compressed = stream.tell()
+    logger.info(f'Uploaded {key}: {size / GiB:.1f} GiB -> {compressed / GiB:.1f} GiB '
+                f'in {time.monotonic() - started:.0f} s')
+
+
+def send_to_s3(date):
+    s3_client = get_s3_client()
+    prefix = f'{BACKUP_PREFIX}/{date}'
+    upload_db_dump(s3_client, f'{prefix}/{os.path.basename(DB_DUMP_PATH)}.zst')
+    # The JSONs go last: once they are there, the dump upload has completed
+    for path in JSON_FILES:
+        s3_client.upload_file(path, AWS_S3_BUCKET_NAME, f'{prefix}/{os.path.basename(path)}')
+    logger.info(f'Backup uploaded to s3://{AWS_S3_BUCKET_NAME}/{prefix}/')
 
 
 @retry(stop=stop_after_attempt(RETRY_ATTEMPTS_COUNT), wait=wait_fixed(RETRY_DELAY))
@@ -71,10 +86,17 @@ def heartbeat(url=UPTIME_KUMA_URL):
 def backup_data():
     current_date = str(datetime.utcnow().date())
     if current_date == get_last_backup_date():
-        logger.info('Skipping backup - archive file was created today')
+        logger.info('Skipping backup - already uploaded today')
         return
-    archive_files()
-    send_to_s3()
+    try:
+        send_to_s3(current_date)
+    except Exception:
+        logger.exception('Backup failed, it will be retried in the next cycle')
+        return
     update_last_backup_date(current_date)
-    heartbeat()
-    os.remove(TAR_FILEPATH)
+    try:
+        heartbeat()
+    except RetryError as e:
+        # No traceback: the requests error carries the push URL, and the URL holds the token
+        error = e.last_attempt.exception()
+        logger.error(f'Heartbeat failed: {type(error).__name__}')
