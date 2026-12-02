@@ -37,7 +37,8 @@ logger = logging.getLogger(__name__)
 
 MiB = 1024 * 1024
 GiB = 1024 * MiB
-BACKUP_PREFIX = 'daily'
+# Fixed keys: the bucket keeps the history as versions of each key
+BACKUP_PREFIX = 'backup'
 ZSTD_LEVEL = 3
 # S3 allows 10 000 parts, so 32 MiB parts cap the compressed dump at 312 GiB.
 # A stream's parts are buffered in memory: at most 4 at a time, ~128 MiB.
@@ -68,14 +69,14 @@ def upload_db_dump(s3_client, key):
                 f'in {time.monotonic() - started:.0f} s')
 
 
-def send_to_s3(date):
+def send_to_s3():
     s3_client = get_s3_client()
-    prefix = f'{BACKUP_PREFIX}/{date}'
-    upload_db_dump(s3_client, f'{prefix}/{os.path.basename(DB_DUMP_PATH)}.zst')
+    upload_db_dump(s3_client, f'{BACKUP_PREFIX}/{os.path.basename(DB_DUMP_PATH)}.zst')
     # The JSONs go last: once they are there, the dump upload has completed
     for path in JSON_FILES:
-        s3_client.upload_file(path, AWS_S3_BUCKET_NAME, f'{prefix}/{os.path.basename(path)}')
-    logger.info(f'Backup uploaded to s3://{AWS_S3_BUCKET_NAME}/{prefix}/')
+        s3_client.upload_file(path, AWS_S3_BUCKET_NAME,
+                              f'{BACKUP_PREFIX}/{os.path.basename(path)}')
+    logger.info(f'Backup uploaded to s3://{AWS_S3_BUCKET_NAME}/{BACKUP_PREFIX}/')
 
 
 @retry(stop=stop_after_attempt(RETRY_ATTEMPTS_COUNT), wait=wait_fixed(RETRY_DELAY))
@@ -91,7 +92,7 @@ def backup_data():
         logger.info('Skipping backup - already uploaded today')
         return
     try:
-        send_to_s3(current_date)
+        send_to_s3()
     except Exception:
         logger.exception('Backup failed, it will be retried in the next cycle')
         return
