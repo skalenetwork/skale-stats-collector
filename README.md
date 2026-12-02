@@ -24,6 +24,18 @@ AWS_REGION | AWS region of S3 bucket | -
 AWS_ACCESS_KEY | AWS access key ID | -
 AWS_SECRET_KEY | AWS secret key | - 
 UPTIME_KUMA_URL | URL to post a monitoring heartbeat to Uptime Kuma | -
+GECKOBOARD_API_KEY | Geckoboard API key; without it the Geckoboard push is skipped | -
+UPTIME_KUMA_GECKO_URL | URL to post a heartbeat to Uptime Kuma after each successful Geckoboard push | -
+
+## Geckoboard
+
+After every cycle with valid stats, before the snapshot, the collector pushes the stats served at `/v1/stats/` to
+three Geckoboard datasets: `group_by_days`, `group_by_months` and `skale_network_stats`. Each push replaces the
+data of a dataset. The dataset definitions in `src/utils/geckoboard.py` must match the existing datasets, or
+Geckoboard rejects them.
+
+A failed push is logged and never stops the cycle: each request has a timeout and one retry, and the whole push
+gives up after 45 s. `UPTIME_KUMA_GECKO_URL` is called only when all three datasets were updated.
 
 ## Backups
 

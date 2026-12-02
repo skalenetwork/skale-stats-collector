@@ -28,6 +28,7 @@ from src.collector.database.ops import (create_tables, update_daily_price_stats,
 from src.collector.core.endpoints import get_all_names, is_dkg_passed, get_schain_endpoint
 from src.collector.core.fetchers import Collector, PricesCollector
 from src.utils.backup import backup_data
+from src.utils.geckoboard import push_network_stats
 from src.utils.helper import daemon, write_json
 from src.utils.logger import init_logger
 from src.utils.meta import create_meta_file, get_meta_file, update_meta_file
@@ -52,6 +53,7 @@ def update_statistics():
     if is_verified:
         write_json(NETWORK_STATS_FILE_PATH, network_stats)
         logger.info('Network stats are updated')
+        push_network_stats()
         create_db_snapshot()
     else:
         logger.warning('Network stats are invalid')
