@@ -152,7 +152,7 @@ def push_datasets(datasets):
 
 
 def put(session, path, body, deadline):
-    """PUT with one retry on a network error, 429 or 5xx, within the push deadline."""
+    """PUT with one retry on a requests error, 429 or 5xx, within the push deadline."""
     for attempt in (1, 2):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -160,7 +160,8 @@ def put(session, path, body, deadline):
         try:
             response = session.put(f'{GECKOBOARD_URL}{path}', json=body,
                                    timeout=(TIMEOUT[0], min(TIMEOUT[1], remaining)))
-        except (requests.ConnectionError, requests.Timeout) as e:
+        except requests.RequestException as e:
+            # Also a connection dropped while reading the body (ChunkedEncodingError)
             error = type(e).__name__
         else:
             if response.ok:
