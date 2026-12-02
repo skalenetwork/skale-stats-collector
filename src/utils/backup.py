@@ -39,9 +39,11 @@ MiB = 1024 * 1024
 GiB = 1024 * MiB
 BACKUP_PREFIX = 'daily'
 ZSTD_LEVEL = 3
-# S3 allows 10 000 parts, so 64 MiB parts cap the compressed dump at 625 GiB.
-# s3transfer holds up to 10 parts of a stream in memory.
-TRANSFER_CONFIG = TransferConfig(multipart_chunksize=64 * MiB, max_concurrency=4)
+# S3 allows 10 000 parts, so 32 MiB parts cap the compressed dump at 312 GiB.
+# A stream's parts are buffered in memory: at most 4 at a time, ~128 MiB.
+TRANSFER_CONFIG = TransferConfig(multipart_chunksize=32 * MiB, max_concurrency=4)
+# Not a boto3 TransferConfig argument, but s3transfer reads it from the config (default 10)
+TRANSFER_CONFIG.max_in_memory_upload_chunks = 4
 JSON_FILES = [META_DUMP_PATH, NETWORK_STATS_FILE_PATH]
 
 

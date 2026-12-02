@@ -37,7 +37,15 @@ daily/<YYYY-MM-DD>/network-stats.json
 ```
 
 The Uptime Kuma heartbeat is sent only after a successful upload. A failed upload is logged and retried in the
-next cycle. The app never deletes objects: old days are expired by a lifecycle rule on the `daily/` prefix.
+next cycle.
+
+The app never deletes objects, so the bucket needs a lifecycle rule; without one it grows by a full dump every
+day. The rule expires `daily/` (7 days here) and aborts incomplete multipart uploads, which an interrupted upload
+leaves behind. Set it once, with an account allowed to change the bucket:
+
+```bash
+aws s3api put-bucket-lifecycle-configuration --bucket <bucket> --lifecycle-configuration '{"Rules": [{"ID": "expire-daily", "Filter": {"Prefix": "daily/"}, "Status": "Enabled", "Expiration": {"Days": 7}, "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1}}]}'
+```
 
 Restore, with the collector stopped and no `stats.db-wal`/`stats.db-shm` left in the data directory:
 
