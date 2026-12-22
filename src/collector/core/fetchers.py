@@ -67,8 +67,12 @@ class Collector:
             results = []
             futures = [e.submit(self.download, block_num) for block_num in
                        range(first_batch_block, last_batch_block)]
-            for thread in concurrent.futures.as_completed(futures):
-                results.append(thread.result())
+            try:
+                for thread in concurrent.futures.as_completed(futures):
+                    results.append(thread.result())
+            finally:
+                # One failed block loses the whole batch: do not download the rest of it
+                e.shutdown(cancel_futures=True)
         results.sort(key=lambda block: block['number'])
         logger.info(f'Writing {len(results)} blocks to DB')
         self.insert_block_batch(results)
