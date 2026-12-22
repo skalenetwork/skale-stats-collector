@@ -38,7 +38,8 @@ The gas saved by SKALE chains is valued at Ethereum's daily prices, which the co
 A day costs about 7,200 `eth_getBlockByNumber` requests with full transactions plus ~50 more. Only the days whose
 SKALE gas has no value and no price yet are computed, newest first, at most 10 in one cycle. The ETH price is read
 first, so an endpoint without archive state fails a day after a few requests. After a failed day no new attempt is
-made for 6 hours; until a day has its price, the gas saved of that day stays 0. The values of the last 3 days are
+made for 6 hours, or for 30 minutes when the day failed before its block downloads; the failed day then goes to the
+end of the queue. Until a day has its price, the gas saved of that day stays 0. The values of the last 31 days are
 recomputed on every pass, for blocks that arrive late. A reload from the snapshot keeps the prices.
 
 Known secrets (the key in `ETH_ENDPOINT`, the Uptime Kuma push tokens, `GECKOBOARD_API_KEY`, `AWS_SECRET_KEY`) are

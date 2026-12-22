@@ -53,6 +53,8 @@ class PriceSource:
     def __init__(self, endpoint=ENDPOINT):
         self.web3 = Web3(HTTPProvider(endpoint, request_kwargs={'timeout': 60}))
         self._timestamps = {}
+        # Whether the last day_prices call got to the block downloads, the costly part
+        self.blocks_started = False
 
     @retry(stop=stop_after_attempt(5), wait=wait_exponential(min=2, max=30), reraise=True)
     def rpc(self, method, params):
@@ -97,6 +99,7 @@ class PriceSource:
         """(mean gas price in wei, ETH price in USD) of a UTC day, a datetime.date.
         Raises DayNotFinished before the chain has passed the day's end; any failed request
         raises too, so a partial day is never returned."""
+        self.blocks_started = False
         start = int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp())
         end = start + DAY_SECONDS
         latest = int(self.rpc('eth_blockNumber', []), 16)
@@ -106,6 +109,7 @@ class PriceSource:
         next_day_block = self.first_block_at(end, latest)
         # Read first: an endpoint without archive state fails here, before ~7,200 block requests
         eth_price = self.eth_usd_at(next_day_block - 1)
+        self.blocks_started = True
         pool = ThreadPoolExecutor(WORKERS)
         try:
             per_block = list(pool.map(self.block_gas_prices, range(first_block, next_day_block)))

@@ -52,6 +52,12 @@ def known_secrets():
     return sorted(set(found), key=len, reverse=True)
 
 
+def mask(text, secrets=None):
+    for secret in known_secrets() if secrets is None else secrets:
+        text = text.replace(secret, MASK)
+    return text
+
+
 class MaskingFormatter(Formatter):
     """Replaces known secrets in the whole formatted record, traceback included: an exception
     message can carry a URL with its key, in full or as a bare path."""
@@ -61,10 +67,7 @@ class MaskingFormatter(Formatter):
         self.secrets = secrets
 
     def format(self, record):
-        text = super().format(record)
-        for secret in self.secrets:
-            text = text.replace(secret, MASK)
-        return text
+        return mask(super().format(record), self.secrets)
 
 
 def init_logger():

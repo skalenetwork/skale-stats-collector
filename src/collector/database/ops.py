@@ -91,8 +91,9 @@ def get_unpriced_dates(last_day):
     return [datetime.strptime(str(row.date), '%Y-%m-%d').date() for row in query]
 
 
-# Days valued again on every pass: blocks of a day can arrive after the day got its value
-REVALUED_DAYS = 3
+# Days valued again on every pass: blocks of a day can arrive after the day got its value, days
+# later when a chain's endpoint was down
+REVALUED_DAYS = 31
 
 
 def update_daily_price_stats(schain_name):
@@ -107,7 +108,10 @@ def update_daily_price_stats(schain_name):
         prices = DailyPrices.select().where(DailyPrices.date == day.date).get_or_none()
         if prices:
             gas_fees_wei = day.gas_total_used * prices.gas_price
-            day.gas_fees_total_gwei = to_gwei(gas_fees_wei)
+            gas_fees_gwei = to_gwei(gas_fees_wei)
+            if gas_fees_gwei == day.gas_fees_total_gwei:
+                continue
+            day.gas_fees_total_gwei = gas_fees_gwei
             day.gas_fees_total_eth = to_eth(gas_fees_wei)
             day.gas_fees_total_usd = day.gas_fees_total_eth * prices.eth_price
             day.save()
@@ -237,10 +241,11 @@ def reload_db_from_snapshot():
         raise RuntimeError(f'DB not reloaded: another connection holds it, {wal_files} exist')
     os.replace(tmp_path, DB_FILE_PATH)
     db.connect()
+    # meta.json first: should the insert fail, meta and DB still match
+    write_json(META_DATA_PATH, read_json(META_DUMP_PATH))
     with db.atomic():
         for batch in chunked(prices, 500):
             DailyPrices.insert_many(batch).on_conflict_ignore().execute()
-    write_json(META_DATA_PATH, read_json(META_DUMP_PATH))
     logger.info(f'Base reloaded from snapshot in {time.monotonic() - started:.0f} s')
 
 
