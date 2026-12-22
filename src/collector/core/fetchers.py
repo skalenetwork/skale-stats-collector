@@ -19,13 +19,15 @@
 
 import concurrent
 import logging
-from datetime import datetime
+from datetime import date, datetime, timedelta
+
+import requests
 from web3 import Web3, HTTPProvider
 
-from src import ETH_API_KEY, ETH_API_URL
+from src.collector.core.prices import DayNotFinished, PriceSource
 from src.collector.database.ops import (insert_new_daily_prices, insert_new_block_data,
-                                        insert_new_daily_users, update_daily_price_stats)
-from src.utils.helper import download_via_url
+                                        insert_new_daily_users, update_daily_price_stats,
+                                        get_unpriced_dates)
 from src.utils.meta import (get_schain_endpoint, update_last_block, get_last_block,
                             get_last_price_date, update_last_price_date)
 
@@ -88,54 +90,71 @@ class Collector:
                 insert_new_daily_users(self.schain_name, date, users_daily[date])
 
 
+# A cap on the days computed in one cycle (~7,200 requests each)
+MAX_PRICE_DAYS_PER_CYCLE = 10
+# A day's prices are computed only this long after the day ended
+DAY_SETTLE_TIME = timedelta(minutes=15)
+# After a day fails, no new attempt for this long: each attempt can cost up to ~7,200 requests.
+# Kept in memory: the daemon restarts a failed cycle within the same process.
+RETRY_AFTER_FAILURE = timedelta(hours=6)
+_retry_after = None
+
+
 class PricesCollector:
     def __init__(self):
         self.last_updated = get_last_price_date()
 
     def update_gas_saved_stats(self, schain_names):
-        current_date = datetime.utcnow().date()
-        if str(current_date) == self.last_updated:
+        global _retry_after
+        now = datetime.utcnow()
+        last_day = (now - DAY_SETTLE_TIME).date() - timedelta(days=1)
+        if date.fromisoformat(self.last_updated) > last_day:
             return
-        logger.info(f'Fetching gas prices from {self.last_updated} to {current_date}')
-        new_prices_fetched = self.fetch_daily_prices(self.last_updated, current_date)
-        if new_prices_fetched:
+        if _retry_after and now < _retry_after:
+            logger.info(f'Daily prices: the last attempt failed, next one after '
+                        f'{_retry_after:%Y-%m-%d %H:%M} UTC')
+            return
+        # Only the days whose SKALE gas has no value yet, newest first
+        missing = get_unpriced_dates(last_day)
+        if missing:
+            logger.info(f'Computing daily prices for {len(missing)} day(s), '
+                        f'{missing[0]} back to {missing[-1]}')
+        fetched, failed = self.fetch_daily_prices(missing[:MAX_PRICE_DAYS_PER_CYCLE])
+        if failed:
+            _retry_after = now + RETRY_AFTER_FAILURE
+        if fetched:
             for name in schain_names:
                 update_daily_price_stats(name)
                 logger.info(f'Gas saved stats updated for {name}')
-            update_last_price_date(str(current_date))
+        remaining = len(missing) - fetched
+        if remaining:
+            logger.warning(f'Daily prices stored for {fetched} of {len(missing)} day(s); '
+                           f'{remaining} left for the next cycles')
         else:
-            logger.warning('Gas saved stats not updated')
-
-    def fetch_daily_prices(self, start_date, end_date):
-        _gas_prices = self.get_eth_gas_prices(start_date, end_date)
-        _gas_prices = {i['UTCDate']: i['avgGasPrice_Wei'] for i in _gas_prices}
-
-        _eth_prices = self.get_eth_prices(start_date, end_date)
-        _eth_prices = {i['UTCDate']: i['value'] for i in _eth_prices}
-
-        keys = _eth_prices.keys()
-        values = zip(_eth_prices.values(), _gas_prices.values())
-        data = dict(zip(keys, values))
-        if data:
-            insert_new_daily_prices(data)
-            logger.info('New prices were added to db')
-            return True
-        return False
+            update_last_price_date(str(last_day + timedelta(days=1)))
 
     @staticmethod
-    def get_eth_gas_prices(start_date, end_date):
-        url = f'{ETH_API_URL}&module=stats&action=dailyavggasprice&' \
-              f'startdate={start_date}&' \
-              f'enddate={end_date}&' \
-              f'sort=asc&' \
-              f'apikey={ETH_API_KEY}'
-        return download_via_url(url)
-
-    @staticmethod
-    def get_eth_prices(start_date, end_date):
-        url = f'{ETH_API_URL}&module=stats&action=ethdailyprice&' \
-              f'startdate={start_date}&' \
-              f'enddate={end_date}&' \
-              f'sort=asc&' \
-              f'apikey={ETH_API_KEY}'
-        return download_via_url(url)
+    def fetch_daily_prices(days):
+        """Computes and stores the prices of the days in order. Returns how many were stored and
+        whether a day failed; it stops at the first failed day."""
+        if not days:
+            return 0, False
+        source = PriceSource()
+        stored = 0
+        for day in days:
+            try:
+                gas_price, eth_price = source.day_prices(day)
+            except DayNotFinished:
+                continue  # the endpoint is behind; the older days can still be computed
+            except Exception as e:
+                # The endpoint URL holds the provider key: a requests error's message carries it
+                if isinstance(e, requests.RequestException):
+                    status = getattr(e.response, 'status_code', None)
+                    detail = f'HTTP {status}' if status else 'no response'
+                else:
+                    detail = str(e)[:200]
+                logger.warning(f'Could not compute prices for {day}: {type(e).__name__}: {detail}')
+                return stored, True
+            insert_new_daily_prices({str(day): (eth_price, gas_price)})
+            stored += 1
+        return stored, False

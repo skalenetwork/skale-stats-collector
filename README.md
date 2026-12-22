@@ -11,9 +11,8 @@ Agent that collects statistics from SKALE network
 
 Variable| Description | Required?
 -|-|-
-ETH_ENDPOINT | Geth Endpoint for network | +
+ETH_ENDPOINT | Ethereum mainnet endpoint with archive state; it also serves the daily gas and ETH prices (see below) | +
 PROXY_DOMAIN | Domain of sChains Proxy | +
-ETH_API_KEY | Key to interact with etherscan API | +
 MAIN_DATA_DIR | Path to Data directory on host | -
 SCHAIN_NAMES | Names of the specific chains to collect statistics from | -
 FLASK_APP_HOST | `0.0.0.0` by default | -
@@ -26,6 +25,24 @@ AWS_SECRET_KEY | AWS secret key | -
 UPTIME_KUMA_URL | URL to post a monitoring heartbeat to Uptime Kuma | -
 GECKOBOARD_API_KEY | Geckoboard API key; without it the Geckoboard push is skipped | -
 UPTIME_KUMA_GECKO_URL | URL to post a heartbeat to Uptime Kuma after each successful Geckoboard push | -
+
+## Daily prices
+
+The gas saved by SKALE chains is valued at Ethereum's daily prices, which the collector computes from
+`ETH_ENDPOINT` for every finished UTC day, 15 minutes after the day ends:
+
+- gas price: the mean `gasPrice` of all transactions in the day's blocks, the way Etherscan computes its daily
+  average gas price;
+- ETH price: the Chainlink ETH/USD feed (`0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419`) at the day's last block.
+
+A day costs about 7,200 `eth_getBlockByNumber` requests with full transactions plus ~50 more. Only the days whose
+SKALE gas has no value and no price yet are computed, newest first, at most 10 in one cycle. The ETH price is read
+first, so an endpoint without archive state fails a day after a few requests. After a failed day no new attempt is
+made for 6 hours; until a day has its price, the gas saved of that day stays 0. The values of the last 3 days are
+recomputed on every pass, for blocks that arrive late. A reload from the snapshot keeps the prices.
+
+Known secrets (the key in `ETH_ENDPOINT`, the Uptime Kuma push tokens, `GECKOBOARD_API_KEY`, `AWS_SECRET_KEY`) are
+replaced with `***` in the logs, tracebacks included.
 
 ## Geckoboard
 

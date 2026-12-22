@@ -1,7 +1,6 @@
 import os
 
 ENDPOINT = os.environ.get('ETH_ENDPOINT')
-ETH_API_KEY = os.environ.get('ETH_API_KEY')
 PROXY_DOMAIN_NAME = os.environ.get('PROXY_DOMAIN')
 SCHAIN_NAMES = os.environ.get('SCHAIN_NAMES')
 
@@ -19,7 +18,6 @@ DB_DUMP_NAME = 'stats-dump.db'
 DB_FILE_PATH = os.path.join(DATA_DIR, DB_NAME)
 DB_DUMP_PATH = os.path.join(DATA_DIR, DB_DUMP_NAME)
 NETWORK_STATS_FILE_PATH = os.path.join(DATA_DIR, 'network-stats.json')
-ETH_API_URL = 'https://api.etherscan.io/v2/api?chainid=1'
 
 # Stats API
 FLASK_APP_PORT = os.environ.get('FLASK_APP_PORT')

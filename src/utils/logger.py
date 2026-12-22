@@ -19,14 +19,58 @@
 
 import logging
 from logging import Formatter, StreamHandler
+from urllib.parse import parse_qsl, urlsplit
+
+from src import (AWS_SECRET_KEY, ENDPOINT, GECKOBOARD_API_KEY, UPTIME_KUMA_GECKO_URL,
+                 UPTIME_KUMA_URL)
 
 LOG_FORMAT = '[%(asctime)s %(levelname)s] %(name)s - %(threadName)s - %(message)s'
+MASK = '***'
+# URL parts at least this long may be keys; shorter ones (v2, api, push) are kept
+MIN_URL_SECRET_LENGTH = 8
+
+
+def url_secrets(url):
+    """The parts of a URL that may hold a key: the password, the last path segment and long
+    segments, long query values."""
+    if not url:
+        return []
+    parts = urlsplit(url)
+    segments = [s for s in parts.path.split('/') if s]
+    found = [s for s in segments[-1:] + segments if len(s) >= MIN_URL_SECRET_LENGTH]
+    found += [v for _, v in parse_qsl(parts.query) if len(v) >= MIN_URL_SECRET_LENGTH]
+    if parts.password:
+        found.append(parts.password)
+    return found
+
+
+def known_secrets():
+    found = []
+    for url in (ENDPOINT, UPTIME_KUMA_URL, UPTIME_KUMA_GECKO_URL):
+        found += url_secrets(url)
+    found += [s for s in (GECKOBOARD_API_KEY, AWS_SECRET_KEY) if s]
+    return sorted(set(found), key=len, reverse=True)
+
+
+class MaskingFormatter(Formatter):
+    """Replaces known secrets in the whole formatted record, traceback included: an exception
+    message can carry a URL with its key, in full or as a bare path."""
+
+    def __init__(self, fmt, secrets):
+        super().__init__(fmt)
+        self.secrets = secrets
+
+    def format(self, record):
+        text = super().format(record)
+        for secret in self.secrets:
+            text = text.replace(secret, MASK)
+        return text
 
 
 def init_logger():
     handlers = []
 
-    formatter = Formatter(LOG_FORMAT)
+    formatter = MaskingFormatter(LOG_FORMAT, known_secrets())
     f_handler = StreamHandler()
 
     f_handler.setFormatter(formatter)
