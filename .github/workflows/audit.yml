@@ -15,7 +15,6 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           version: "0.13.8"
-      # The list a Docker build would install today: requirements.txt pins only the top-level
-      # packages. The Python version is the one of the Dockerfile's base image.
-      - run: uv pip compile requirements.txt --python-version 3.10 -o installed.txt
-      - run: uvx pip-audit==2.10.1 -r installed.txt --no-deps --disable-pip -s osv
+      # The locked list a Docker build installs
+      - run: uv export --frozen --no-dev --no-emit-workspace --no-hashes -o requirements.txt
+      - run: uvx pip-audit==2.10.1 -r requirements.txt --no-deps --disable-pip -s osv
