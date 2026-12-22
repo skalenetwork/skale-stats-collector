@@ -101,8 +101,9 @@ RETRY_AFTER_FAILURE = timedelta(hours=6)
 # A day that failed before its block downloads cost a few requests: the next attempt comes sooner
 RETRY_AFTER_EARLY_FAILURE = timedelta(minutes=30)
 _retry_after = None
-# The day that failed last; it goes to the end of the queue, so it cannot hold back the others
-_failed_day = None
+# The days that failed, with the time of their last failure. They go to the end of the queue, the
+# one that failed longest ago first, so that they cannot hold back the other days
+_failed_days = {}
 
 
 class PricesCollector:
@@ -110,7 +111,7 @@ class PricesCollector:
         self.last_updated = get_last_price_date()
 
     def update_gas_saved_stats(self, schain_names):
-        global _retry_after, _failed_day
+        global _retry_after
         now = datetime.utcnow()
         last_day = (now - DAY_SETTLE_TIME).date() - timedelta(days=1)
         if date.fromisoformat(self.last_updated) > last_day:
@@ -121,17 +122,22 @@ class PricesCollector:
             return
         # Only the days whose SKALE gas has no value yet, newest first
         missing = get_unpriced_dates(last_day)
-        if _failed_day in missing:
-            missing.remove(_failed_day)
-            missing.append(_failed_day)
+        for day in [d for d in _failed_days if d not in missing]:
+            del _failed_days[day]
+        missing = ([d for d in missing if d not in _failed_days] +
+                   sorted((d for d in missing if d in _failed_days), key=_failed_days.get))
         if missing:
             logger.info(f'Computing daily prices for {len(missing)} day(s), '
                         f'from {max(missing)} back to {min(missing)}')
         # Set before the run: any exception in it, a failed DB write too, leaves the pause in place
         _retry_after = now + RETRY_AFTER_FAILURE
-        fetched, failure = self.fetch_daily_prices(missing[:MAX_PRICE_DAYS_PER_CYCLE])
+        stored, failure = self.fetch_daily_prices(missing[:MAX_PRICE_DAYS_PER_CYCLE])
+        for day in stored:
+            _failed_days.pop(day, None)
+        fetched = len(stored)
         if failure:
-            _failed_day, blocks_started = failure
+            failed_day, blocks_started = failure
+            _failed_days[failed_day] = now
             if not blocks_started:
                 _retry_after = now + RETRY_AFTER_EARLY_FAILURE
         else:
@@ -150,12 +156,12 @@ class PricesCollector:
     @staticmethod
     def fetch_daily_prices(days):
         """Computes and stores the prices of the days in order and stops at the first failed day.
-        Returns how many were stored and, on a failure, (the failed day, whether its block
-        downloads had started)."""
+        Returns the days stored and, on a failure, (the failed day, whether its block downloads
+        had started)."""
         if not days:
-            return 0, None
+            return [], None
         source = PriceSource()
-        stored = 0
+        stored = []
         for day in days:
             try:
                 gas_price, eth_price = source.day_prices(day)
@@ -171,5 +177,5 @@ class PricesCollector:
                 logger.warning(f'Could not compute prices for {day}: {type(e).__name__}: {detail}')
                 return stored, (day, source.blocks_started)
             insert_new_daily_prices({str(day): (eth_price, gas_price)})
-            stored += 1
+            stored.append(day)
         return stored, None
