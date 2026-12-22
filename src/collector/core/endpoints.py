@@ -22,7 +22,9 @@ import logging
 import socket
 from enum import Enum
 
-from web3 import Web3, HTTPProvider, WebsocketProvider
+import requests
+from web3 import Web3, HTTPProvider
+from web3.providers.rpc.utils import ExceptionRetryConfiguration
 from Crypto.Hash import keccak
 
 from src import ENDPOINT, ABI_FILEPATH, PROXY_DOMAIN_NAME, SCHAIN_NAMES
@@ -37,6 +39,12 @@ SCHAIN_LAST_INDEX = os.environ.get('LAST_SCHAIN_ID')
 
 PORTS_PER_SCHAIN = 64
 
+# By default web3 retries the builtin ConnectionError, not the one requests raises when a
+# connection drops
+RETRY_CONFIG = ExceptionRetryConfiguration(
+    errors=(requests.ConnectionError, requests.HTTPError, requests.Timeout)
+)
+
 
 class SkaledPorts(Enum):
     PROPOSAL = 0
@@ -49,6 +57,11 @@ class SkaledPorts(Enum):
     WSS_JSON = 7
     HTTPS_JSON = 8
     INFO_HTTP_JSON = 9
+
+
+def init_web3(endpoint):
+    return Web3(HTTPProvider(endpoint, exception_retry_configuration=RETRY_CONFIG,
+                             request_kwargs={'timeout': 10}))
 
 
 def schain_name_to_id(name):
@@ -129,8 +142,7 @@ def get_all_names():
     if SCHAIN_NAMES:
         return SCHAIN_NAMES.split(',')
 
-    provider = HTTPProvider(ENDPOINT)
-    web3 = Web3(provider)
+    web3 = init_web3(ENDPOINT)
     sm_abi = read_json(ABI_FILEPATH)
 
     schains_internal_contract = web3.eth.contract(
@@ -147,8 +159,7 @@ def get_all_names():
 
 
 def is_dkg_passed(schain_name):
-    provider = HTTPProvider(ENDPOINT)
-    web3 = Web3(provider)
+    web3 = init_web3(ENDPOINT)
     sm_abi = read_json(ABI_FILEPATH)
     dkg_contract = web3.eth.contract(address=sm_abi['skale_d_k_g_address'],
                                      abi=sm_abi['skale_d_k_g_abi'])
@@ -156,32 +167,25 @@ def is_dkg_passed(schain_name):
     return dkg_contract.functions.isLastDKGSuccessful(group_id).call()
 
 
-def check_endpoint(endpoint, ws=False):
+def check_endpoint(endpoint):
     try:
-        if ws:
-            w3 = Web3(WebsocketProvider(endpoint))
-        else:
-            w3 = Web3(HTTPProvider(endpoint))
-        w3.eth.get_block_number()
+        init_web3(endpoint).eth.get_block_number()
         return True
     except Exception as e:
         logger.warning(f'Check {endpoint} endpoint fail with {e}')
         return False
 
 
-def get_proxy_endpoint(schain_name, ws=False):
-    if ws:
-        return f'ws://{PROXY_DOMAIN_NAME}/v1/ws/{schain_name}'
+def get_proxy_endpoint(schain_name):
     return f'https://{PROXY_DOMAIN_NAME}/v1/{schain_name}'
 
 
-def get_schain_endpoint(schain_name, ws=False):
-    proxy = get_proxy_endpoint(schain_name, ws)
-    if check_endpoint(proxy, ws):
+def get_schain_endpoint(schain_name):
+    proxy = get_proxy_endpoint(schain_name)
+    if check_endpoint(proxy):
         return proxy
 
-    provider = HTTPProvider(ENDPOINT)
-    web3 = Web3(provider)
+    web3 = init_web3(ENDPOINT)
     sm_abi = read_json(ABI_FILEPATH)
     schains_internal_contract = web3.eth.contract(
         address=sm_abi['schains_internal_address'],
@@ -190,17 +194,13 @@ def get_schain_endpoint(schain_name, ws=False):
     schain_id = bytes.fromhex(schain_name_to_id(schain_name)[2:])
     endpoints = endpoints_for_schain(schains_internal_contract, nodes_contract, schain_id)
     for node in endpoints['nodes']:
-        if ws:
-            endpoint = node['ws_endpoint_domain']
-        else:
-            endpoint = node['https_endpoint_domain']
-        if check_endpoint(endpoint, ws):
+        endpoint = node['https_endpoint_domain']
+        if check_endpoint(endpoint):
             return endpoint
 
 
 def get_schain_info(schain_name):
-    provider = HTTPProvider(ENDPOINT)
-    web3 = Web3(provider)
+    web3 = init_web3(ENDPOINT)
     sm_abi = read_json(ABI_FILEPATH)
     schains_internal_contract = web3.eth.contract(address=sm_abi['schains_internal_address'],
                                                   abi=sm_abi['schains_internal_abi'])
