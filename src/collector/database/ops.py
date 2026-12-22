@@ -23,7 +23,7 @@ import sqlite3
 import time
 from datetime import datetime, timedelta
 
-from peewee import fn, IntegrityError
+from peewee import JOIN, chunked, fn, IntegrityError
 
 from src import DB_DUMP_PATH, DB_FILE_PATH, META_DATA_PATH, META_DUMP_PATH
 from src.collector.database.models import (DailyStatsRecord, UserStats,
@@ -77,18 +77,41 @@ def insert_new_daily_prices(prices):
     DailyPrices.insert_many(_prices).on_conflict_ignore().execute()
 
 
+def get_unpriced_dates(last_day):
+    """Days up to last_day with SKALE gas that has no value and no price yet, newest first."""
+    query = (DailyStatsRecord
+             .select(DailyStatsRecord.date)
+             .join(DailyPrices, JOIN.LEFT_OUTER, on=(DailyPrices.date == DailyStatsRecord.date))
+             .where((DailyStatsRecord.gas_fees_total_gwei == 0) &
+                    (DailyStatsRecord.gas_total_used != 0) &
+                    (DailyStatsRecord.date <= last_day) &
+                    (DailyPrices.id.is_null()))
+             .distinct()
+             .order_by(DailyStatsRecord.date.desc()))
+    return [datetime.strptime(str(row.date), '%Y-%m-%d').date() for row in query]
+
+
+# Days valued again on every pass: blocks of a day can arrive after the day got its value, days
+# later when a chain's endpoint was down
+REVALUED_DAYS = 31
+
+
 def update_daily_price_stats(schain_name):
+    revalue_from = datetime.utcnow().date() - timedelta(days=REVALUED_DAYS)
     unfetched_days = DailyStatsRecord.select().where(
         (DailyStatsRecord.schain_name == schain_name) &
-        (DailyStatsRecord.gas_fees_total_gwei == 0) &
-        (DailyStatsRecord.gas_total_used != 0)
+        (DailyStatsRecord.gas_total_used != 0) &
+        ((DailyStatsRecord.gas_fees_total_gwei == 0) | (DailyStatsRecord.date >= revalue_from))
     )
     for day in unfetched_days:
         logger.debug(f'Updating {schain_name} gas fees saved for {day}')
         prices = DailyPrices.select().where(DailyPrices.date == day.date).get_or_none()
         if prices:
             gas_fees_wei = day.gas_total_used * prices.gas_price
-            day.gas_fees_total_gwei = to_gwei(gas_fees_wei)
+            gas_fees_gwei = to_gwei(gas_fees_wei)
+            if gas_fees_gwei == day.gas_fees_total_gwei:
+                continue
+            day.gas_fees_total_gwei = gas_fees_gwei
             day.gas_fees_total_eth = to_eth(gas_fees_wei)
             day.gas_fees_total_usd = day.gas_fees_total_eth * prices.eth_price
             day.save()
@@ -201,6 +224,9 @@ def reload_db_from_snapshot():
     """
     logger.info('Reloading base from snapshot')
     started = time.monotonic()
+    # Prices do not depend on the reloaded stats, and a day costs ~7,200 requests: keep them
+    prices = list(DailyPrices.select(DailyPrices.date, DailyPrices.gas_price,
+                                     DailyPrices.eth_price).dicts())
     tmp_path = f'{DB_FILE_PATH}.tmp'
     # mode=ro: a missing snapshot is an error, not a new empty DB
     source = sqlite3.connect(f'file:{DB_DUMP_PATH}?mode=ro', uri=True)
@@ -215,7 +241,11 @@ def reload_db_from_snapshot():
         raise RuntimeError(f'DB not reloaded: another connection holds it, {wal_files} exist')
     os.replace(tmp_path, DB_FILE_PATH)
     db.connect()
+    # meta.json first: should the insert fail, meta and DB still match
     write_json(META_DATA_PATH, read_json(META_DUMP_PATH))
+    with db.atomic():
+        for batch in chunked(prices, 500):
+            DailyPrices.insert_many(batch).on_conflict_ignore().execute()
     logger.info(f'Base reloaded from snapshot in {time.monotonic() - started:.0f} s')
 
 

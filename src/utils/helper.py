@@ -20,7 +20,6 @@
 import json
 import logging
 import os
-import requests
 from web3 import Web3
 from functools import wraps
 from time import sleep
@@ -51,23 +50,6 @@ def update_dict(target_dict, chain_dict):
             update_dict(target_dict[key], chain_dict[key])
         else:
             target_dict[key] = target_dict.get(key, 0) + chain_dict[key]
-
-
-def download_via_url(url):
-    # Any failure returns [], so the cycle goes on without new prices. The url holds the API key:
-    # it is never logged.
-    try:
-        response = requests.get(url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=30)
-        data = json.loads(response.text)
-    except (requests.RequestException, ValueError) as e:
-        logger.warning(f'Could not download prices: {type(e).__name__}')
-        return []
-    result = data.get('result') if isinstance(data, dict) else None
-    if not isinstance(result, list):
-        message = data.get('message') if isinstance(data, dict) else None
-        logger.warning(f'Could not download prices: {message}: {str(result)[:200]}')
-        return []
-    return result
 
 
 def daemon(delay=60):
