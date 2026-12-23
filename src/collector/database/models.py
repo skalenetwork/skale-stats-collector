@@ -18,7 +18,7 @@
 #   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import logging
-from peewee import (Model, SqliteDatabase, PrimaryKeyField, IntegerField, FloatField,
+from peewee import (Model, SqliteDatabase, AutoField, IntegerField, FloatField,
                     DateField, CharField, SQL)
 from src import DB_FILE_PATH
 
@@ -56,7 +56,7 @@ class UserStats(BaseModel):
 
 
 class DailyStatsRecord(BaseModel):
-    id = PrimaryKeyField()
+    id = AutoField()
     date = DateField()
     schain_name = CharField()
 
