@@ -11,5 +11,5 @@ jobs:
         version: "0.13.8"
     - name: Install python dependencies
       run: uv sync --locked --all-extras
-    - name: Lint with flake8
-      run: uv run flake8 .
+    - name: Lint with ruff
+      run: uv run ruff check .

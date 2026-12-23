@@ -25,6 +25,7 @@ import time
 import zstandard
 
 from boto3.s3.transfer import TransferConfig
+from botocore.config import Config
 from datetime import datetime
 from src import (
     AWS_S3_BUCKET_NAME, AWS_REGION, AWS_ACCESS_KEY, AWS_SECRET_KEY, DB_DUMP_PATH, META_DUMP_PATH,
@@ -45,6 +46,9 @@ ZSTD_LEVEL = 3
 TRANSFER_CONFIG = TransferConfig(multipart_chunksize=32 * MiB, max_concurrency=4)
 # Not a boto3 TransferConfig argument, but s3transfer reads it from the config (default 10)
 TRANSFER_CONFIG.max_in_memory_upload_chunks = 4
+# One part out of retries aborts the whole upload. The default 'standard' mode gives up within
+# seconds, and its retry quota is shared by all parts, so more attempts alone do not help.
+S3_CONFIG = Config(retries={'mode': 'legacy', 'total_max_attempts': 10})
 JSON_FILES = [META_DUMP_PATH, NETWORK_STATS_FILE_PATH]
 
 
@@ -53,7 +57,8 @@ def get_s3_client():
         service_name='s3',
         region_name=AWS_REGION,
         aws_access_key_id=AWS_ACCESS_KEY,
-        aws_secret_access_key=AWS_SECRET_KEY
+        aws_secret_access_key=AWS_SECRET_KEY,
+        config=S3_CONFIG
     )
 
 
