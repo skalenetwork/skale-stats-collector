@@ -51,7 +51,9 @@ class DayNotFinished(Exception):
 
 class PriceSource:
     def __init__(self, endpoint=ENDPOINT):
-        self.web3 = Web3(HTTPProvider(endpoint, request_kwargs={'timeout': 60}))
+        # No retries inside web3: rpc() has its own, and the two would multiply
+        self.web3 = Web3(HTTPProvider(endpoint, exception_retry_configuration=None,
+                                      request_kwargs={'timeout': 60}))
         self._timestamps = {}
         # Whether the last day_prices call got to the block downloads, the costly part
         self.blocks_started = False

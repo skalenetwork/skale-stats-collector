@@ -22,8 +22,8 @@ import logging
 from datetime import date, datetime, timedelta
 
 import requests
-from web3 import Web3, HTTPProvider
 
+from src.collector.core.endpoints import init_web3
 from src.collector.core.prices import DayNotFinished, PriceSource
 from src.collector.database.ops import (insert_new_daily_prices, insert_new_block_data,
                                         insert_new_daily_users, update_daily_price_stats,
@@ -42,7 +42,7 @@ class Collector:
     def __init__(self, schain_name, from_block=None, to_block=None):
         self.schain_name = schain_name
         self.endpoint = get_schain_endpoint(schain_name)
-        self.web3 = Web3(HTTPProvider(self.endpoint))
+        self.web3 = init_web3(self.endpoint)
         self.from_block = from_block if from_block else get_last_block(self.schain_name) + 1
         self.to_block = to_block
         self.stats = {}
@@ -67,8 +67,12 @@ class Collector:
             results = []
             futures = [e.submit(self.download, block_num) for block_num in
                        range(first_batch_block, last_batch_block)]
-            for thread in concurrent.futures.as_completed(futures):
-                results.append(thread.result())
+            try:
+                for thread in concurrent.futures.as_completed(futures):
+                    results.append(thread.result())
+            finally:
+                # One failed block loses the whole batch: do not download the rest of it
+                e.shutdown(cancel_futures=True)
         results.sort(key=lambda block: block['number'])
         logger.info(f'Writing {len(results)} blocks to DB')
         self.insert_block_batch(results)
