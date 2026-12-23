@@ -1,4 +1,4 @@
-FROM python:3.10-trixie
+FROM python:3.13-trixie
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.8 /uv /bin/
 
